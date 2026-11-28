@@ -992,6 +992,40 @@ public sealed class MethodInterpreter
     }
 
     /// <summary>
+    /// out の引数（既存の変数・out var x・out _）に値を入れる
+    /// </summary>
+    /// <param name="target">out の引数の式</param>
+    /// <param name="value">入れる値</param>
+    private void AssignOut(ExpressionSyntax target, object? value)
+    {
+        switch (target)
+        {
+            case DeclarationExpressionSyntax { Designation: DiscardDesignationSyntax }:
+                return;
+            case DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax designation }
+                when _model.GetDeclaredSymbol(designation) is ILocalSymbol declared:
+                _variables[declared] = value;
+                return;
+        }
+
+        var symbol = _model.GetSymbolInfo(target).Symbol;
+        if (symbol is IDiscardSymbol) return;
+        if (symbol is ILocalSymbol or IParameterSymbol && _variables.ContainsKey(symbol))
+        {
+            _variables[symbol] = value;
+            return;
+        }
+
+        if (symbol is not null && _state is not null && _state.Contains(symbol))
+        {
+            _state.Set(symbol, value);
+            return;
+        }
+
+        throw new UnsupportedSyntaxException(Messages.Get("UnsupportedFieldAssignment", Shorten(target)));
+    }
+
+    /// <summary>
     /// i++・--i などを実行する（ローカル変数・引数・フィールド）
     /// </summary>
     /// <param name="operand">増減する変数</param>
@@ -1023,6 +1057,14 @@ public sealed class MethodInterpreter
     private object? EvaluateInvocation(InvocationExpressionSyntax invocation)
     {
         if (SameClassCall.Resolve(invocation, _model) is { } call) return Call(call);
+
+        // int.TryParse(text, out value) は、変換の結果を out の変数に入れて、成功したかを返す
+        if (NumberParsing.IsTryParse(invocation, _model, out var parseType))
+        {
+            var (success, parsed) = NumberParsing.Parse(EvaluateConverted(invocation.ArgumentList.Arguments[0].Expression) as string, parseType);
+            AssignOut(invocation.ArgumentList.Arguments[1].Expression, parsed);
+            return success;
+        }
 
         if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol method && invocation.Expression is MemberAccessExpressionSyntax receiver)
         {
