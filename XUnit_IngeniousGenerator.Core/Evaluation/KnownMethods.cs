@@ -64,7 +64,7 @@ internal static class KnownMethods
             ("System.Math", "Floor", 1) => Rounding(arguments[0], Math.Floor, Math.Floor),
             ("System.Math", "Ceiling", 1) => Rounding(arguments[0], Math.Ceiling, Math.Ceiling),
             ("System.Math", "Round", 1) => Rounding(arguments[0], Math.Round, Math.Round),
-            ("System.Math", "Round", 2) when arguments[1] is int digits => Rounding(arguments[0], d => Math.Round(d, digits), m => Math.Round(m, digits)),
+            ("System.Math", "Round", 2 or 3) => Round(method, arguments, invocation),
             ("string", "Equals", 2) when method.Parameters[0].Type.SpecialType == SpecialType.System_String =>
                 string.Equals((string?)arguments[0], (string?)arguments[1], StringComparison.Ordinal),
             _ => throw new UnsupportedSyntaxException(Messages.Get("UnsupportedMethodCall", invocation.Expression)),
@@ -118,6 +118,75 @@ internal static class KnownMethods
             decimal m => forDecimal(m),
             _ => throw new UnsupportedSyntaxException(Messages.Get("UnsupportedMathRounding")),
         };
+    }
+
+    /// <summary>
+    /// 桁数・丸め方を指定した Math.Round を評価する（引数の型で、桁数（int）と丸め方（MidpointRounding）を見分ける）
+    /// </summary>
+    /// <param name="method">呼び出すメソッド</param>
+    /// <param name="arguments">評価した引数</param>
+    /// <param name="invocation">呼び出し式</param>
+    /// <returns>丸めた値</returns>
+    private static object Round(IMethodSymbol method, List<object?> arguments, InvocationExpressionSyntax invocation)
+    {
+        var digits = 0;
+        var mode = MidpointRounding.ToEven;
+        for (var i = 1; i < arguments.Count; i++)
+        {
+            if (method.Parameters[i].Type.SpecialType == SpecialType.System_Int32 && arguments[i] is int value)
+            {
+                digits = value;
+            }
+            else if (method.Parameters[i].Type.TypeKind == TypeKind.Enum && arguments[i] is int or MidpointRounding)
+            {
+                mode = (MidpointRounding)System.Convert.ToInt32(arguments[i], System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                throw new UnsupportedSyntaxException(Messages.Get("UnsupportedMathRounding"));
+            }
+        }
+
+        // ToZero などの丸め方は、計算する側（.NET Standard 2.0）にないため対象外
+        if (mode is not (MidpointRounding.ToEven or MidpointRounding.AwayFromZero))
+        {
+            throw new UnsupportedSyntaxException(Messages.Get("UnsupportedMathRoundingMode"));
+        }
+
+        switch (arguments[0])
+        {
+            case decimal m:
+                if (digits is < 0 or > 28) throw new GuestThrowException(null, "System.ArgumentOutOfRangeException", "decimals", invocation);
+                return Math.Round(m, digits, mode);
+            case double d:
+                if (digits is < 0 or > 15) throw new GuestThrowException(null, "System.ArgumentOutOfRangeException", "digits", invocation);
+                return RoundDouble(d, digits, mode);
+            default:
+                throw new UnsupportedSyntaxException(Messages.Get("UnsupportedMathRounding"));
+        }
+    }
+
+    /// <summary>
+    /// double の Math.Round を、テストを実行する .NET と同じ手順で計算する
+    /// （.NET Framework と .NET では AwayFromZero の計算方法が違うため、IDE の中の Math.Round には任せない）
+    /// </summary>
+    /// <param name="value">値</param>
+    /// <param name="digits">小数点以下の桁数</param>
+    /// <param name="mode">丸め方</param>
+    /// <returns>丸めた値</returns>
+    private static double RoundDouble(double value, int digits, MidpointRounding mode)
+    {
+        if (1e16 <= Math.Abs(value) || double.IsNaN(value)) return value;
+
+        double[] powers = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15];
+        var scaled = value * powers[digits];
+
+        // 0.5 のすぐ下の値（BitDecrement(0.5)）を、元の値と同じ符号で足して切り捨てる
+        const double justBelowHalf = 0.49999999999999994;
+        var rounded = mode == MidpointRounding.ToEven
+            ? Math.Round(scaled)
+            : Math.Truncate(scaled + (BitConverter.DoubleToInt64Bits(scaled) < 0 ? -justBelowHalf : justBelowHalf));
+        return rounded / powers[digits];
     }
 
     /// <summary>

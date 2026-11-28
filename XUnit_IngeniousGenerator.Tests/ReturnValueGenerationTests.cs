@@ -233,6 +233,71 @@ public class ReturnValueGenerationTests
         Assert.Contains(result.ManualItems, i => i.StartsWith("Book(string, int): 例外が出ないことの確認: 依存 '", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task Generate_MathRoundWithMidpointRounding_ComputesExpectedValues()
+    {
+        // 丸め方（MidpointRounding）を桁数と取り違えない。0.25 は AwayFromZero・1桁で 0.3、0.5 は ToEven で 0
+        const string source = """
+            using System;
+            namespace Sample;
+            public class Price
+            {
+                public decimal Away(decimal value) => Math.Round(value, MidpointRounding.AwayFromZero);
+                public decimal AwayDigits(decimal value) => Math.Round(value / 4, 1, MidpointRounding.AwayFromZero);
+                public double Even(double value) => Math.Round(value / 2, 0, MidpointRounding.ToEven);
+            }
+            """;
+
+        var result = await GenerateAndRunAsync(source, "Sample.Price");
+
+        Assert.Contains("{ 1M, 1M }", result.Code);
+        Assert.Contains("{ 1M, 0.3M }", result.Code);
+        Assert.Contains("[InlineData(1D, 0D)]", result.Code);
+    }
+
+    [Fact]
+    public async Task Generate_StartsWithAndTryParse_FindsNumberBoundaries()
+    {
+        // StringComparison を指定しない StartsWith と int.TryParse を計算し、文字列の後ろの数値の境界（"OFF50" と "OFF51"）も探す
+        const string source = """
+            namespace Sample;
+            public class Coupon
+            {
+                public bool TryParse(string code, out int percent)
+                {
+                    percent = 0;
+                    if (string.IsNullOrEmpty(code) || !code.StartsWith("OFF")) return false;
+                    return int.TryParse(code.Substring(3), out percent) && percent is > 0 and <= 50;
+                }
+            }
+            """;
+
+        var result = await GenerateAndRunAsync(source, "Sample.Coupon");
+
+        Assert.Contains("[InlineData(\"OFF0\", false)]", result.Code);
+        Assert.Contains("[InlineData(\"OFF1\", true)]", result.Code);
+        Assert.Contains("[InlineData(\"OFF50\", true)]", result.Code);
+        Assert.Contains("[InlineData(\"OFF51\", false)]", result.Code);
+        Assert.DoesNotContain("// 条件の網羅で", result.Code);
+    }
+
+    [Fact]
+    public void Generate_StartsWithCultureSensitiveText_IsNotComputed()
+    {
+        // - はカルチャによって無視されることがあるため、StringComparison を指定しない StartsWith は計算しない
+        const string source = """
+            namespace Sample;
+            public class Code
+            {
+                public bool IsLegacy(string code) => code.StartsWith("x-");
+            }
+            """;
+
+        var result = TargetCompiler.Generate(source, "Sample.Code");
+
+        Assert.Contains(result.ManualItems, i => i.Contains("カルチャに依存する文字列の比較", StringComparison.Ordinal));
+    }
+
     private static async Task<Core.GenerationResult> GenerateAndRunAsync(string source, string metadataName)
     {
         var result = TargetCompiler.Generate(source, metadataName);

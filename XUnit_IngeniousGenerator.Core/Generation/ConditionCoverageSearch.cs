@@ -57,7 +57,7 @@ internal static class ConditionCoverageSearch
 
         // 判定が切り替わる境界（ローカル変数を通した比較なども）と、bool の引数の組み合わせは、目標を満たしていても加える
         var kept = rows.ToList();
-        AddBoundaryRows(kept, constants, fixedColumns, run, coverage);
+        AddBoundaryRows(kept, constants, texts, fixedColumns, run, coverage);
         AddBooleanPairs(kept, fixedColumns, run, coverage);
         if (coverage.Missing() == 0) return kept;
 
@@ -85,60 +85,103 @@ internal static class ConditionCoverageSearch
     /// 数値の引数ごとに、ほかの引数を基準の行のままにして、判定の結果（要素の値・成立・例外）が切り替わる境界を二分探索で探し、
     /// その前後の値の行を加える。ローカル変数を通した比較（var adjusted = score / 2; if (adjusted >= 40)）でも、
     /// 引数の境界（79 と 80）が分かる。探す範囲は、今の入力の値・関数の中の定数・0 と、それらの10倍程度まで
-    /// （型の端まで探すと、オーバーフローで結果が変わる値まで加わるため）
+    /// （型の端まで探すと、オーバーフローで結果が変わる値まで加わるため）。
+    /// 文字列の引数は、関数の中の文字列の後ろに数字を付けたもの（"OFF" なら "OFF0"〜）を数値の軸として同じように探す
+    /// （int.TryParse(code.Substring(3), ...) で取り出した数値の境界 "OFF50" と "OFF51" が分かる）
     /// </summary>
     /// <param name="kept">入力（加える先）</param>
     /// <param name="constants">関数の中の数値の定数</param>
+    /// <param name="texts">関数の中の文字列の定数</param>
+    /// <param name="fixedColumns">値を変えない列</param>
     /// <param name="run">入力を評価し、結果と判定の記録を返す処理</param>
     /// <param name="coverage">満たした目標の記録</param>
     private static void AddBoundaryRows(
-        List<object?[]> kept, IReadOnlyCollection<long> constants, ISet<int> fixedColumns, Func<object?[], (EvaluationResult Result, List<ConditionObservation> Observations)> run, Coverage coverage)
+        List<object?[]> kept, IReadOnlyCollection<long> constants, IReadOnlyCollection<string> texts, ISet<int> fixedColumns,
+        Func<object?[], (EvaluationResult Result, List<ConditionObservation> Observations)> run, Coverage coverage)
     {
         var baseRow = kept[0];
-        var evaluations = 0;
+        var budget = new BoundaryBudget();
         for (var column = 0; column < baseRow.Length; column++)
         {
             var sample = baseRow[column];
-            if (fixedColumns.Contains(column) || sample is not (int or long or decimal)) continue;
+            if (fixedColumns.Contains(column)) continue;
 
-            var cache = new Dictionary<decimal, (string Signature, List<ConditionObservation> Observations)>();
-            (string Signature, List<ConditionObservation> Observations) At(decimal value)
+            if (sample is int or long or decimal)
             {
-                if (cache.TryGetValue(value, out var known)) return known;
-
-                evaluations++;
-                var (result, observations) = run(With(baseRow, (column, FromDecimal(value, sample))));
-                return cache[value] = (DecisionSignature(result, observations), observations);
+                AddAxisBoundaries(kept, baseRow, column, Probes(kept, column, constants, sample), v => FromDecimal(v, sample), run, coverage, budget);
             }
-
-            var found = new SortedSet<decimal>();
-            void Bisect(decimal low, decimal high)
+            else if (sample is string)
             {
-                if (MaxBoundaryEvaluations <= evaluations || At(low).Signature == At(high).Signature) return;
-                if (high - low <= 1)
+                var probes = NumberTexts(constants).Select(n => decimal.Parse(n, System.Globalization.CultureInfo.InvariantCulture)).Append(0m).Distinct().OrderBy(v => v).ToList();
+                foreach (var text in texts)
                 {
-                    found.Add(low);
-                    found.Add(high);
-                    return;
+                    AddAxisBoundaries(
+                        kept, baseRow, column, probes, v => text + v.ToString(System.Globalization.CultureInfo.InvariantCulture), run, coverage, budget);
                 }
-
-                var middle = Math.Floor((low + high) / 2);
-                Bisect(low, middle);
-                Bisect(middle, high);
-            }
-
-            var probes = Probes(kept, column, constants, sample);
-            for (var k = 0; k + 1 < probes.Count; k++) Bisect(probes[k], probes[k + 1]);
-
-            foreach (var value in found)
-            {
-                var row = With(baseRow, (column, FromDecimal(value, sample)));
-                if (MaxRows <= kept.Count || kept.Any(r => r.SequenceEqual(row))) continue;
-
-                kept.Add(row);
-                coverage.Add(At(value).Observations);
             }
         }
+    }
+
+    /// <summary>
+    /// 1つの列を数値の軸として、隣り合う探す点の間で判定の結果が切り替わる境界を二分探索で探し、その前後の値の行を加える
+    /// </summary>
+    /// <param name="kept">入力（加える先）</param>
+    /// <param name="baseRow">基準の行</param>
+    /// <param name="column">変える列</param>
+    /// <param name="probes">探す点（小さい順）</param>
+    /// <param name="toValue">軸の値から、列に入れる値を作る処理</param>
+    /// <param name="run">入力を評価し、結果と判定の記録を返す処理</param>
+    /// <param name="coverage">満たした目標の記録</param>
+    /// <param name="budget">評価の回数</param>
+    private static void AddAxisBoundaries(
+        List<object?[]> kept, object?[] baseRow, int column, IReadOnlyList<decimal> probes, Func<decimal, object?> toValue,
+        Func<object?[], (EvaluationResult Result, List<ConditionObservation> Observations)> run, Coverage coverage, BoundaryBudget budget)
+    {
+        var cache = new Dictionary<decimal, (string Signature, List<ConditionObservation> Observations)>();
+        (string Signature, List<ConditionObservation> Observations) At(decimal value)
+        {
+            if (cache.TryGetValue(value, out var known)) return known;
+
+            budget.Evaluations++;
+            var (result, observations) = run(With(baseRow, (column, toValue(value))));
+            return cache[value] = (DecisionSignature(result, observations), observations);
+        }
+
+        var found = new SortedSet<decimal>();
+        void Bisect(decimal low, decimal high)
+        {
+            if (MaxBoundaryEvaluations <= budget.Evaluations || At(low).Signature == At(high).Signature) return;
+            if (high - low <= 1)
+            {
+                found.Add(low);
+                found.Add(high);
+                return;
+            }
+
+            var middle = Math.Floor((low + high) / 2);
+            Bisect(low, middle);
+            Bisect(middle, high);
+        }
+
+        for (var k = 0; k + 1 < probes.Count; k++) Bisect(probes[k], probes[k + 1]);
+
+        foreach (var value in found)
+        {
+            var row = With(baseRow, (column, toValue(value)));
+            if (MaxRows <= kept.Count || kept.Any(r => r.SequenceEqual(row))) continue;
+
+            kept.Add(row);
+            coverage.Add(At(value).Observations);
+        }
+    }
+
+    /// <summary>
+    /// 境界を探す評価の回数（列をまたいで上限を守るため）
+    /// </summary>
+    private sealed class BoundaryBudget
+    {
+        /// <summary>評価した回数</summary>
+        public int Evaluations { get; set; }
     }
 
     /// <summary>
@@ -324,8 +367,11 @@ internal static class ConditionCoverageSearch
             long => constants.Select(c => (object?)c),
             decimal => constants.Select(c => (object?)(decimal)c),
 
-            // 文字列は、関数の中の文字列（name.Contains("キティ") の "キティ"）と、その前後に文字を足したもの、null・空・空白
-            string => texts.SelectMany(t => new object?[] { t, "a" + t, t + "a" }).Concat([null, string.Empty, " "]),
+            // 文字列は、関数の中の文字列（name.Contains("キティ") の "キティ"）と、その前後に文字を足したもの、null・空・空白。
+            // 文字列の後ろに数値の定数とその前後を足したもの（"OFF" と 50 なら "OFF49"・"OFF50"・"OFF51"）も加える（int.TryParse で数値を取り出す処理のため）
+            string => texts.SelectMany(t => new object?[] { t, "a" + t, t + "a" })
+                .Concat(texts.SelectMany(t => NumberTexts(constants).Select(n => (object?)(t + n))))
+                .Concat([null, string.Empty, " "]),
 
             // 日付は、今の日付の「日」と曜日のすべての組み合わせ（13日の金曜日など）になる日付
             DateTime => DateCombinations(values.OfType<DateTime>().ToList()).Cast<object?>(),
@@ -340,6 +386,20 @@ internal static class ConditionCoverageSearch
             _ => [],
         });
         return values.Concat(neighbors).Distinct().ToList();
+    }
+
+    /// <summary>
+    /// 数値の定数とその前後を、文字列にして返す（負の数は、カルチャで符号の扱いが変わるため除く）
+    /// </summary>
+    /// <param name="constants">関数の中の数値の定数</param>
+    /// <returns>数字の文字列</returns>
+    private static IEnumerable<string> NumberTexts(IReadOnlyCollection<long> constants)
+    {
+        return constants.Where(c => long.MinValue < c && c < long.MaxValue)
+            .SelectMany(c => new[] { c - 1, c, c + 1 })
+            .Where(c => 0 <= c)
+            .Distinct()
+            .Select(c => c.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     /// <summary>
