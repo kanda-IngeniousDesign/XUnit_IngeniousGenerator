@@ -37,7 +37,7 @@ internal static class NumberParsing
     {
         object zero = type == SpecialType.System_Int32 ? 0 : 0L;
         if (text is null) return (false, zero);
-        if (text.Any(c => c > '~' || (c < ' ' && c is not (>= '\t' and <= '\r'))))
+        if (text.Any(c => '~' < c || (c < ' ' && c is not (>= '\t' and <= '\r'))))
         {
             throw new UnsupportedSyntaxException(Messages.Get("UnsupportedCultureParse"));
         }

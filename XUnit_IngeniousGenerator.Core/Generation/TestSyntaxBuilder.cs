@@ -173,23 +173,13 @@ internal sealed class TestSyntaxBuilder
         // null を渡す行がある引数（型の端の値）は、テストの引数を null 許容にし、呼び出しでは null 許容の警告を抑止する
         var nullable = GetNullColumns(test);
         var inputTypes = member.Parameters.Select((p, i) => nullable[i] ? p.Type.WithNullableAnnotation(NullableAnnotation.Annotated) : p.Type).ToList();
-        var parameters = member.Parameters
-            .Select((p, i) => (p, i))
-            .Where(x => IsInputColumn(x.p))
-            .Select(x => Parameter(Identifier(EscapeIdentifier(x.p.Name))).WithType(_renderer.RenderType(inputTypes[x.i])))
-            .Append(Parameter(Identifier(expectedName)).WithType(_renderer.RenderType(member.ReturnType)));
-        var arguments = ArgumentList(SeparatedList(member.Parameters.Select((p, i) =>
-        {
-            ExpressionSyntax value = IdentifierName(EscapeIdentifier(p.Name));
-            return Argument(nullable[i] ? PostfixUnaryExpression(SyntaxKind.SuppressNullableWarningExpression, value) : value);
-        })));
         var assertion = ExpressionStatement(InvocationExpression(
             AssertMember(IdentifierName("Equal")),
-            ArgumentList(SeparatedList([Argument(IdentifierName(expectedName)), Argument(BuildCall(member, arguments))]))));
+            ArgumentList(SeparatedList([Argument(IdentifierName(expectedName)), Argument(BuildCall(member, ReturnValueArguments(member, nullable)))]))));
 
         var method = MethodDeclaration(PredefinedType(Token(SyntaxKind.VoidKeyword)), test.TestName)
             .AddModifiers(Token(SyntaxKind.PublicKeyword))
-            .AddParameterListParameters([.. parameters])
+            .AddParameterListParameters([.. ReturnValueParameters(member, inputTypes, expectedName)])
             .WithBody(Block(assertion));
 
         var columnTypes = inputTypes.Where((_, i) => IsInputColumn(member.Parameters[i])).Append(member.ReturnType).ToList();
@@ -197,10 +187,49 @@ internal sealed class TestSyntaxBuilder
         var rows = InputColumnsOnly(columns, test.Rows.Select(r => (IReadOnlyList<object?>)r.Inputs.Append(r.Expected).ToList()))
             .Select(r => r.ToList()).ToList();
         var members = WithTheoryData(method, MemberDisplay.GetTestName(member) + "_BoundaryValues", columnTypes, rows);
-        if (test.Uncovered.Count == 0) return members;
+        return test.Uncovered.Count == 0 ? members : WithUncoveredComment(members, test.Uncovered);
+    }
 
-        // 条件の網羅で見つからなかった入力は、やっていないことが分かるようにコメントで書く
-        var lines = test.Uncovered.Select(u => "//   - " + u).Prepend("// " + Messages.Get("CoverageNoteHeader"));
+    /// <summary>
+    /// 戻り値テストの引数（入力の列と期待値）を作る
+    /// </summary>
+    /// <param name="member">テスト対象のメソッド</param>
+    /// <param name="inputTypes">引数ごとの型（null を渡す列は null 許容）</param>
+    /// <param name="expectedName">期待値の引数の名前</param>
+    /// <returns>引数</returns>
+    private IEnumerable<ParameterSyntax> ReturnValueParameters(IMethodSymbol member, List<ITypeSymbol> inputTypes, string expectedName)
+    {
+        return member.Parameters
+            .Select((p, i) => (p, i))
+            .Where(x => IsInputColumn(x.p))
+            .Select(x => Parameter(Identifier(EscapeIdentifier(x.p.Name))).WithType(_renderer.RenderType(inputTypes[x.i])))
+            .Append(Parameter(Identifier(expectedName)).WithType(_renderer.RenderType(member.ReturnType)));
+    }
+
+    /// <summary>
+    /// テスト対象の呼び出しの引数を作る（null を渡す列は、null 許容の警告を抑止する）
+    /// </summary>
+    /// <param name="member">テスト対象のメソッド</param>
+    /// <param name="nullable">引数ごとの、null を渡す行があるか</param>
+    /// <returns>引数</returns>
+    private static ArgumentListSyntax ReturnValueArguments(IMethodSymbol member, IReadOnlyList<bool> nullable)
+    {
+        return ArgumentList(SeparatedList(member.Parameters.Select((p, i) =>
+        {
+            ExpressionSyntax value = IdentifierName(EscapeIdentifier(p.Name));
+            return Argument(nullable[i] ? PostfixUnaryExpression(SyntaxKind.SuppressNullableWarningExpression, value) : value);
+        })));
+    }
+
+    /// <summary>
+    /// 条件の網羅で見つからなかった入力を、やっていないことが分かるように、テストメソッドの直前にコメントで書く
+    /// </summary>
+    /// <param name="members">テストメソッドとテストデータ</param>
+    /// <param name="uncovered">見つからなかった入力の説明</param>
+    /// <returns>コメントを付けたもの</returns>
+    private static IEnumerable<MemberDeclarationSyntax> WithUncoveredComment(IEnumerable<MemberDeclarationSyntax> members, IReadOnlyList<string> uncovered)
+    {
+        var lines = uncovered.Select(u => "//   - " + u).Prepend("// " + Messages.Get("CoverageNoteHeader"));
         var comment = lines.SelectMany(l => new[] { Comment(l), CarriageReturnLineFeed }).ToList();
         return members.Select(m => m is MethodDeclarationSyntax ? m.WithLeadingTrivia(comment) : m);
     }

@@ -1066,26 +1066,10 @@ public sealed class MethodInterpreter
             return success;
         }
 
-        if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol method && invocation.Expression is MemberAccessExpressionSyntax receiver)
+        if (_model.GetSymbolInfo(invocation).Symbol is IMethodSymbol method && invocation.Expression is MemberAccessExpressionSyntax receiver
+            && TryInvokeCollectionMethod(invocation, method, receiver, out var collectionResult))
         {
-            var arguments = invocation.ArgumentList.Arguments.Select(a => a.Expression).ToList();
-            if (method.ReducedFrom is not null && CollectionMethods.TryInvokeLinq(
-                method, EvaluateConverted(receiver.Expression), arguments, EvaluateConverted, InvokeLambda, invocation, out var linq))
-            {
-                return linq;
-            }
-
-            if (!method.IsStatic && IsListType(method.ContainingType))
-            {
-                var target = EvaluateConverted(receiver.Expression);
-                if (target is null) throw new GuestThrowException(null, "System.NullReferenceException", null, invocation);
-                if (target is ListValue list && CollectionMethods.TryInvokeList(list, method.Name, arguments.Select(EvaluateConverted).ToList(), invocation, out var value))
-                {
-                    return value;
-                }
-
-                throw new UnsupportedSyntaxException(Messages.Get("UnsupportedMethodCall", invocation.Expression));
-            }
+            return collectionResult;
         }
 
         var tracker = _budget.Tracker;
@@ -1096,6 +1080,36 @@ public sealed class MethodInterpreter
         var result = KnownMethods.Invoke(invocation, _model, e => values[e] = EvaluateConverted(e));
         RecordMathComparisons(invocation, values, tracker);
         return result;
+    }
+
+    /// <summary>
+    /// LINQ と List のメソッドの呼び出しを評価する
+    /// </summary>
+    /// <param name="invocation">呼び出し式</param>
+    /// <param name="method">呼び出すメソッド</param>
+    /// <param name="receiver">呼び出し先（. の左側）</param>
+    /// <param name="result">戻り値</param>
+    /// <returns>LINQ・List のメソッドとして評価したらtrue</returns>
+    private bool TryInvokeCollectionMethod(InvocationExpressionSyntax invocation, IMethodSymbol method, MemberAccessExpressionSyntax receiver, out object? result)
+    {
+        var arguments = invocation.ArgumentList.Arguments.Select(a => a.Expression).ToList();
+        if (method.ReducedFrom is not null && CollectionMethods.TryInvokeLinq(
+            method, EvaluateConverted(receiver.Expression), arguments, EvaluateConverted, InvokeLambda, invocation, out result))
+        {
+            return true;
+        }
+
+        result = null;
+        if (method.IsStatic || !IsListType(method.ContainingType)) return false;
+
+        var target = EvaluateConverted(receiver.Expression);
+        if (target is null) throw new GuestThrowException(null, "System.NullReferenceException", null, invocation);
+        if (target is ListValue list && CollectionMethods.TryInvokeList(list, method.Name, arguments.Select(EvaluateConverted).ToList(), invocation, out result))
+        {
+            return true;
+        }
+
+        throw new UnsupportedSyntaxException(Messages.Get("UnsupportedMethodCall", invocation.Expression));
     }
 
     /// <summary>
