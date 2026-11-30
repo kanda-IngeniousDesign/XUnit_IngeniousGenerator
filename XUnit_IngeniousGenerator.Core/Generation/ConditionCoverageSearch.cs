@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using XUnit_IngeniousGenerator.Core.Evaluation;
+using XUnit_IngeniousGenerator.Core.Values;
 
 namespace XUnit_IngeniousGenerator.Core.Generation;
 
@@ -458,8 +459,28 @@ internal static class ConditionCoverageSearch
 
             // 日付は、今の日付の「日」と曜日のすべての組み合わせ（13日の金曜日など）になる日付
             DateTime => DateCombinations(values.OfType<DateTime>().ToList()).Cast<object?>(),
+
+            // クラス（DTO）は、プロパティを1つずつ変えた値どうしを組み合わせ、2つのプロパティを同時に変えた値
+            // （order.IsMember && order.Quantity >= 10 の両方が成立する入力など）
+            ObjectValue => ObjectCombinations(values.OfType<ObjectValue>().ToList()),
             _ => [],
         };
+    }
+
+    /// <summary>
+    /// クラス（DTO）の値のうち、基準の値（最初の値）から別々のプロパティを変えた2つを組み合わせた値を返す
+    /// </summary>
+    /// <param name="objects">入力に出てくるクラスの値（最初が基準）</param>
+    /// <returns>組み合わせた値</returns>
+    private static IEnumerable<object?> ObjectCombinations(List<ObjectValue> objects)
+    {
+        if (objects.Count < 3) return [];
+
+        var baseValue = objects[0];
+        return objects.Skip(1)
+            .SelectMany((first, k) => objects.Skip(k + 2).Select(second => first.Combine(baseValue, second)))
+            .Where(v => v is not null)
+            .Cast<object?>();
     }
 
     /// <summary>

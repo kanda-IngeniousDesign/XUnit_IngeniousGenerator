@@ -178,4 +178,34 @@ public class ConditionCoverageGenerationTests
         Assert.DoesNotContain("// 条件の網羅で", result.Code);
         Assert.Contains("CalcScore_BoundaryValues_ReturnsExpected", passed);
     }
+
+    [Fact]
+    public async Task Generate_DtoPropertiesCombinedWithAnd_FindsInputWhereBothHold()
+    {
+        const string source = """
+            namespace Sample;
+            public class Order
+            {
+                public int Quantity { get; set; }
+                public bool IsMember { get; set; }
+            }
+
+            public class DiscountPolicy
+            {
+                public int Rate(Order order)
+                {
+                    if (order.IsMember && order.Quantity >= 10) return 20;
+                    return order.IsMember ? 10 : 0;
+                }
+            }
+            """;
+
+        var result = TargetCompiler.Generate(source, "Sample.DiscountPolicy");
+        var passed = await TargetCompiler.RunGeneratedTestsAsync(source, result.Code);
+
+        // DTO のプロパティを1つずつ変えた値どうしを組み合わせ、2つのプロパティを同時に変えた入力も探す
+        Assert.Contains("{ new Order { Quantity = 10, IsMember = true }, 20 }", result.Code);
+        Assert.DoesNotContain("// 条件の網羅で", result.Code);
+        Assert.Equal(["Rate_BoundaryValues_ReturnsExpected"], passed);
+    }
 }
