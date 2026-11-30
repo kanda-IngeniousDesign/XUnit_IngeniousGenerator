@@ -36,23 +36,41 @@ internal static class TypeExtremeTestPlanner
         foreach (var row in test.ThrownInputs.Concat(extremes))
         {
             var result = MethodInterpreter.Evaluate(declaration, model, member, row, instance);
-            if (IsUsableReturn(result))
-            {
-                // 列挙型の戻り値は、整数からメンバーに戻して期待値にする（メンバーに当たらない値は加えない）
-                var expected = ReturnValueTestPlanner.ToExpectedValue(member.ReturnType, result.Value);
-                if (rows.Count < MaxRows && expected is not null) rows.Add((row, expected));
-            }
-            else if (IsRuntimeException(result, model.Compilation))
-            {
-                var testName = $"{MemberDisplay.GetTestName(member)}_{LaterThrowTestPlanner.DescribeChangedInput(member, baseRow, row)}_Throws{result.ExceptionType!.Name}";
-                if (exceptions.Any(e => e.TestName == testName)) continue;
-
-                exceptions.Add(new ComputedExceptionTestCase(member, testName, result.ExceptionType, null, row));
-            }
+            AddResult(member, baseRow, row, result, rows, exceptions, model.Compilation);
         }
 
         yield return new ReturnValueTestCase(member, test.TestName, rows, uncovered: test.Uncovered);
         foreach (var exception in exceptions) yield return exception;
+    }
+
+    /// <summary>
+    /// 評価の結果を、戻り値が出れば戻り値テストの行に、実行時の例外が出れば例外テストに加える
+    /// </summary>
+    /// <param name="member">メソッド</param>
+    /// <param name="baseRow">基準の入力</param>
+    /// <param name="row">評価した入力</param>
+    /// <param name="result">評価の結果</param>
+    /// <param name="rows">戻り値テストの行（加える先）</param>
+    /// <param name="exceptions">例外テスト（加える先）</param>
+    /// <param name="compilation">コンパイル</param>
+    private static void AddResult(
+        IMethodSymbol member, object?[] baseRow, object?[] row, EvaluationResult result,
+        List<(IReadOnlyList<object?> Inputs, object? Expected)> rows, List<PlannedTest> exceptions, Compilation compilation)
+    {
+        if (IsUsableReturn(result))
+        {
+            // 列挙型の戻り値は、整数からメンバーに戻して期待値にする（メンバーに当たらない値は加えない）
+            var expected = ReturnValueTestPlanner.ToExpectedValue(member.ReturnType, result.Value);
+            if (rows.Count < MaxRows && expected is not null) rows.Add((row, expected));
+            return;
+        }
+
+        if (!IsRuntimeException(result, compilation)) return;
+
+        var testName = $"{MemberDisplay.GetTestName(member)}_{LaterThrowTestPlanner.DescribeChangedInput(member, baseRow, row)}_Throws{result.ExceptionType!.Name}";
+        if (exceptions.Any(e => e.TestName == testName)) return;
+
+        exceptions.Add(new ComputedExceptionTestCase(member, testName, result.ExceptionType, null, row));
     }
 
     /// <summary>

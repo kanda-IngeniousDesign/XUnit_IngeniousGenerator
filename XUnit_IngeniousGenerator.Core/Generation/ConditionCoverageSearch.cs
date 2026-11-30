@@ -109,17 +109,43 @@ internal static class ConditionCoverageSearch
             if (sample is int or long or decimal)
             {
                 AddAxisBoundaries(kept, baseRow, column, Probes(kept, column, constants, sample), v => FromDecimal(v, sample), run, coverage, budget);
+                continue;
             }
-            else if (sample is string)
-            {
-                var probes = NumberTexts(constants).Select(n => decimal.Parse(n, System.Globalization.CultureInfo.InvariantCulture)).Append(0m).Distinct().OrderBy(v => v).ToList();
-                foreach (var text in texts)
-                {
-                    AddAxisBoundaries(
-                        kept, baseRow, column, probes, v => text + v.ToString(System.Globalization.CultureInfo.InvariantCulture), run, coverage, budget);
-                }
-            }
+
+            if (sample is string) AddTextBoundaries(kept, baseRow, column, constants, texts, run, coverage, budget);
         }
+    }
+
+    /// <summary>
+    /// 文字列の列で、関数の中の文字列の後ろに数字を付けたもの（"OFF" なら "OFF0"〜）を数値の軸として、境界の前後の行を加える
+    /// </summary>
+    /// <param name="kept">入力（加える先）</param>
+    /// <param name="baseRow">基準の行</param>
+    /// <param name="column">変える列</param>
+    /// <param name="constants">関数の中の数値の定数</param>
+    /// <param name="texts">関数の中の文字列の定数</param>
+    /// <param name="run">入力を評価し、結果と判定の記録を返す処理</param>
+    /// <param name="coverage">満たした目標の記録</param>
+    /// <param name="budget">評価の回数</param>
+    private static void AddTextBoundaries(
+        List<object?[]> kept, object?[] baseRow, int column, IReadOnlyCollection<long> constants, IReadOnlyCollection<string> texts,
+        Func<object?[], (EvaluationResult Result, List<ConditionObservation> Observations)> run, Coverage coverage, BoundaryBudget budget)
+    {
+        var probes = TextProbes(constants);
+        foreach (var text in texts)
+        {
+            AddAxisBoundaries(kept, baseRow, column, probes, v => text + v.ToString(System.Globalization.CultureInfo.InvariantCulture), run, coverage, budget);
+        }
+    }
+
+    /// <summary>
+    /// 文字列の後ろに付ける数字の、境界を探す値（数値の定数とその前後、0）を、小さい順に返す
+    /// </summary>
+    /// <param name="constants">関数の中の数値の定数</param>
+    /// <returns>値</returns>
+    private static List<decimal> TextProbes(IReadOnlyCollection<long> constants)
+    {
+        return NumberTexts(constants).Select(n => decimal.Parse(n, System.Globalization.CultureInfo.InvariantCulture)).Append(0m).Distinct().OrderBy(v => v).ToList();
     }
 
     /// <summary>
@@ -260,6 +286,7 @@ internal static class ConditionCoverageSearch
     /// ほかの引数は基準の行のまま。基準の行がすべて false に偏らないようにするため
     /// </summary>
     /// <param name="kept">入力（加える先）</param>
+    /// <param name="fixedColumns">値を変えない列</param>
     /// <param name="run">入力を評価し、結果と判定の記録を返す処理</param>
     /// <param name="coverage">満たした目標の記録</param>
     private static void AddBooleanPairs(
@@ -270,27 +297,48 @@ internal static class ConditionCoverageSearch
         if (columns.Count < 2) return;
 
         var pairs = columns.SelectMany((c, k) => columns.Skip(k + 1).Select(d => (I: c, J: d))).ToList();
-        HashSet<(int, int, bool, bool)> Missing() => [.. pairs
-            .SelectMany(p => new[] { (p.I, p.J, false, false), (p.I, p.J, false, true), (p.I, p.J, true, false), (p.I, p.J, true, true) })
-            .Where(m => !kept.Any(r => r[m.Item1] is bool a && a == m.Item3 && r[m.Item2] is bool b && b == m.Item4))];
-
-        for (var missing = Missing(); 0 < missing.Count && kept.Count < MaxRows; missing = Missing())
+        for (var missing = MissingPairs(pairs, kept); 0 < missing.Count && kept.Count < MaxRows; missing = MissingPairs(pairs, kept))
         {
-            // 足りない組を1つ入れ、残りの bool は、足りない組をできるだけ多く埋める値にする
-            var (first, second, firstValue, secondValue) = missing.First();
-            var row = (object?[])baseRow.Clone();
-            row[first] = firstValue;
-            row[second] = secondValue;
-            foreach (var column in columns.Where(c => c != first && c != second))
-            {
-                row[column] = CountFilled(missing, row, column, false) <= CountFilled(missing, row, column, true);
-            }
-
+            var row = PairRow(baseRow, columns, missing);
             if (kept.Any(r => r.SequenceEqual(row))) break;
 
             kept.Add(row);
             coverage.Add(run(row).Observations);
         }
+    }
+
+    /// <summary>
+    /// bool の列の組のうち、入力にまだない値の組（true / false の4通り）を返す
+    /// </summary>
+    /// <param name="pairs">bool の列の組</param>
+    /// <param name="kept">入力</param>
+    /// <returns>足りない組（列、列、値、値）</returns>
+    private static HashSet<(int, int, bool, bool)> MissingPairs(List<(int I, int J)> pairs, List<object?[]> kept)
+    {
+        return [.. pairs
+            .SelectMany(p => new[] { (p.I, p.J, false, false), (p.I, p.J, false, true), (p.I, p.J, true, false), (p.I, p.J, true, true) })
+            .Where(m => !kept.Any(r => r[m.Item1] is bool a && a == m.Item3 && r[m.Item2] is bool b && b == m.Item4))];
+    }
+
+    /// <summary>
+    /// 足りない組を1つ入れ、残りの bool を、足りない組をできるだけ多く埋める値にした行を作る
+    /// </summary>
+    /// <param name="baseRow">基準の行</param>
+    /// <param name="columns">bool の列</param>
+    /// <param name="missing">足りない組</param>
+    /// <returns>行</returns>
+    private static object?[] PairRow(object?[] baseRow, List<int> columns, HashSet<(int, int, bool, bool)> missing)
+    {
+        var (first, second, firstValue, secondValue) = missing.First();
+        var row = (object?[])baseRow.Clone();
+        row[first] = firstValue;
+        row[second] = secondValue;
+        foreach (var column in columns.Where(c => c != first && c != second))
+        {
+            row[column] = CountFilled(missing, row, column, false) <= CountFilled(missing, row, column, true);
+        }
+
+        return row;
     }
 
     /// <summary>
@@ -320,16 +368,50 @@ internal static class ConditionCoverageSearch
     private static IEnumerable<object?[]> Candidates(
         IReadOnlyList<object?[]> rows, IReadOnlyCollection<long> constants, ISet<int> fixedColumns, IReadOnlyCollection<string> texts)
     {
-        var columns = rows[0].Length;
-        var values = Enumerable.Range(0, columns).Select(i => fixedColumns.Contains(i) ? [rows[0][i]] : ValuesOf(rows, i, constants, texts)).ToList();
-        var baseRow = rows[0];
+        var values = Enumerable.Range(0, rows[0].Length).Select(i => fixedColumns.Contains(i) ? [rows[0][i]] : ValuesOf(rows, i, constants, texts)).ToList();
+        return SingleChanges(rows[0], values)
+            .Concat(PairChanges(rows[0], values))
+            .Concat(OtherRowChanges(rows, values));
+    }
 
-        for (var i = 0; i < columns; i++)
+    /// <summary>
+    /// 2行目以降のそれぞれから引数を1つ変えた候補を作る。
+    /// 候補を使う間に入力に行が加わるため、添字でたどる（加わった行も元にする。列挙子で回すと .NET Framework では例外になる）
+    /// </summary>
+    /// <param name="rows">入力</param>
+    /// <param name="values">列ごとの値</param>
+    /// <returns>候補</returns>
+    private static IEnumerable<object?[]> OtherRowChanges(IReadOnlyList<object?[]> rows, List<List<object?>> values)
+    {
+        for (var r = 1; r < rows.Count; r++)
         {
-            foreach (var value in values[i]) yield return With(baseRow, (i, value));
+            foreach (var candidate in SingleChanges(rows[r], values)) yield return candidate;
         }
+    }
 
-        // 2つ変える組は、値の少ない引数の組（bool どうしなど）から試す
+    /// <summary>
+    /// 行から引数を1つ変えた候補を作る
+    /// </summary>
+    /// <param name="row">元の行</param>
+    /// <param name="values">列ごとの値</param>
+    /// <returns>候補</returns>
+    private static IEnumerable<object?[]> SingleChanges(object?[] row, List<List<object?>> values)
+    {
+        for (var i = 0; i < values.Count; i++)
+        {
+            foreach (var value in values[i]) yield return With(row, (i, value));
+        }
+    }
+
+    /// <summary>
+    /// 基準の行から引数を2つ変えた候補を、値の少ない引数の組（bool どうしなど）から作る
+    /// </summary>
+    /// <param name="baseRow">基準の行</param>
+    /// <param name="values">列ごとの値</param>
+    /// <returns>候補</returns>
+    private static IEnumerable<object?[]> PairChanges(object?[] baseRow, List<List<object?>> values)
+    {
+        var columns = values.Count;
         var pairs = Enumerable.Range(0, columns)
             .SelectMany(i => Enumerable.Range(i + 1, columns - i - 1).Select(j => (I: i, J: j)))
             .OrderBy(p => values[p.I].Count * values[p.J].Count);
@@ -338,14 +420,6 @@ internal static class ConditionCoverageSearch
             foreach (var first in values[i])
             {
                 foreach (var second in values[j]) yield return With(baseRow, (i, first), (j, second));
-            }
-        }
-
-        foreach (var row in rows.Skip(1))
-        {
-            for (var i = 0; i < columns; i++)
-            {
-                foreach (var value in values[i]) yield return With(row, (i, value));
             }
         }
     }
@@ -361,31 +435,61 @@ internal static class ConditionCoverageSearch
     private static List<object?> ValuesOf(IReadOnlyList<object?[]> rows, int column, IReadOnlyCollection<long> constants, IReadOnlyCollection<string> texts)
     {
         var values = rows.Select(r => r[column]).Distinct().ToList();
-        values.AddRange(values.FirstOrDefault(v => v is not null) switch
+        values.AddRange(ExtraValues(values, constants, texts));
+        values = values.Distinct().ToList();
+        return values.Concat(values.SelectMany(Neighbors)).Distinct().ToList();
+    }
+
+    /// <summary>
+    /// 列の型ごとに、入力の値に加える値（数値は関数の中の定数、文字列は関数の中の文字列とその変形、日付は日と曜日の組み合わせ）を返す
+    /// </summary>
+    /// <param name="values">入力に出てくる値</param>
+    /// <param name="constants">関数の中の数値の定数</param>
+    /// <param name="texts">関数の中の文字列の定数</param>
+    /// <returns>加える値</returns>
+    private static IEnumerable<object?> ExtraValues(List<object?> values, IReadOnlyCollection<long> constants, IReadOnlyCollection<string> texts)
+    {
+        return values.FirstOrDefault(v => v is not null) switch
         {
             int => constants.Where(c => int.MinValue <= c && c <= int.MaxValue).Select(c => (object?)(int)c),
             long => constants.Select(c => (object?)c),
             decimal => constants.Select(c => (object?)(decimal)c),
-
-            // 文字列は、関数の中の文字列（name.Contains("キティ") の "キティ"）と、その前後に文字を足したもの、null・空・空白。
-            // 文字列の後ろに数値の定数とその前後を足したもの（"OFF" と 50 なら "OFF49"・"OFF50"・"OFF51"）も加える（int.TryParse で数値を取り出す処理のため）
-            string => texts.SelectMany(t => new object?[] { t, "a" + t, t + "a" })
-                .Concat(texts.SelectMany(t => NumberTexts(constants).Select(n => (object?)(t + n))))
-                .Concat([null, string.Empty, " "]),
+            string => TextValues(constants, texts),
 
             // 日付は、今の日付の「日」と曜日のすべての組み合わせ（13日の金曜日など）になる日付
             DateTime => DateCombinations(values.OfType<DateTime>().ToList()).Cast<object?>(),
             _ => [],
-        });
-        values = values.Distinct().ToList();
-        var neighbors = values.SelectMany(v => v switch
+        };
+    }
+
+    /// <summary>
+    /// 文字列の列に加える値。関数の中の文字列（name.Contains("キティ") の "キティ"）と、その前後に文字を足したもの、null・空・空白。
+    /// 文字列の後ろに数値の定数とその前後を足したもの（"OFF" と 50 なら "OFF49"・"OFF50"・"OFF51"）も加える（int.TryParse で数値を取り出す処理のため）
+    /// </summary>
+    /// <param name="constants">関数の中の数値の定数</param>
+    /// <param name="texts">関数の中の文字列の定数</param>
+    /// <returns>加える値</returns>
+    private static IEnumerable<object?> TextValues(IReadOnlyCollection<long> constants, IReadOnlyCollection<string> texts)
+    {
+        return texts.SelectMany(t => new object?[] { t, "a" + t, t + "a" })
+            .Concat(texts.SelectMany(t => NumberTexts(constants).Select(n => (object?)(t + n))))
+            .Concat([null, string.Empty, " "]);
+    }
+
+    /// <summary>
+    /// 数値の前後の値（型の端では作らない）を返す
+    /// </summary>
+    /// <param name="value">値</param>
+    /// <returns>前後の値</returns>
+    private static IEnumerable<object?> Neighbors(object? value)
+    {
+        return value switch
         {
             int i when i != int.MinValue && i != int.MaxValue => new object?[] { i - 1, i + 1 },
             long l when l != long.MinValue && l != long.MaxValue => new object?[] { l - 1, l + 1 },
             decimal m when decimal.MinValue < m && m < decimal.MaxValue => new object?[] { m - 1, m + 1 },
             _ => [],
-        });
-        return values.Concat(neighbors).Distinct().ToList();
+        };
     }
 
     /// <summary>
@@ -481,18 +585,28 @@ internal static class ConditionCoverageSearch
                 var observed = pair.Value.Select(Parse).ToList();
                 if (!observed.Any(o => o.Outcome)) result.Add(Messages.Get("CoverageNoteDecisionTrue", decision));
                 if (!observed.Any(o => !o.Outcome)) result.Add(Messages.Get("CoverageNoteDecisionFalse", decision));
-                if (_atomCounts[pair.Key] < 2) continue;
-
-                for (var k = 0; k < _atomCounts[pair.Key]; k++)
-                {
-                    var atom = Shorten(_atoms[pair.Key][k]);
-                    if (!observed.Any(o => o.Values[k] == true)) result.Add(Messages.Get("CoverageNoteAtomTrue", atom, decision));
-                    if (!observed.Any(o => o.Values[k] == false)) result.Add(Messages.Get("CoverageNoteAtomFalse", atom, decision));
-                    if (!HasIndependencePair(observed, k)) result.Add(Messages.Get("CoverageNoteIndependence", atom, decision));
-                }
+                if (2 <= _atomCounts[pair.Key]) result.AddRange(DescribeMissingAtoms(pair.Key, decision, observed));
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// 判定の要素ごとに、満たしていない目標（要素の成立・不成立、要素だけを変えて結果が変わる組）の説明を返す
+        /// </summary>
+        /// <param name="key">判定</param>
+        /// <param name="decision">判定を短くした文字列</param>
+        /// <param name="observed">判定の記録</param>
+        /// <returns>説明</returns>
+        private IEnumerable<string> DescribeMissingAtoms(SyntaxNode key, string decision, List<(bool?[] Values, bool Outcome)> observed)
+        {
+            for (var k = 0; k < _atomCounts[key]; k++)
+            {
+                var atom = Shorten(_atoms[key][k]);
+                if (!observed.Any(o => o.Values[k] == true)) yield return Messages.Get("CoverageNoteAtomTrue", atom, decision);
+                if (!observed.Any(o => o.Values[k] == false)) yield return Messages.Get("CoverageNoteAtomFalse", atom, decision);
+                if (!HasIndependencePair(observed, k)) yield return Messages.Get("CoverageNoteIndependence", atom, decision);
+            }
         }
 
         /// <summary>
@@ -553,13 +667,25 @@ internal static class ConditionCoverageSearch
                 var observed = pair.Value.Select(Parse).ToList();
                 count += observed.Select(o => o.Outcome).Distinct().Count();
                 var atoms = _atomCounts[pair.Key];
-                if (atoms < 2) continue;
+                if (2 <= atoms) count += SatisfiedAtoms(observed, atoms);
+            }
 
-                for (var k = 0; k < atoms; k++)
-                {
-                    count += observed.Where(o => o.Values[k] is not null).Select(o => o.Values[k]).Distinct().Count();
-                    if (HasIndependencePair(observed, k)) count++;
-                }
+            return count;
+        }
+
+        /// <summary>
+        /// 判定の要素について、満たした目標の数（要素の成立・不成立、要素だけを変えて結果が変わる組）
+        /// </summary>
+        /// <param name="observed">判定の記録</param>
+        /// <param name="atoms">要素の数</param>
+        /// <returns>満たした目標の数</returns>
+        private static int SatisfiedAtoms(List<(bool?[] Values, bool Outcome)> observed, int atoms)
+        {
+            var count = 0;
+            for (var k = 0; k < atoms; k++)
+            {
+                count += observed.Where(o => o.Values[k] is not null).Select(o => o.Values[k]).Distinct().Count();
+                if (HasIndependencePair(observed, k)) count++;
             }
 
             return count;
