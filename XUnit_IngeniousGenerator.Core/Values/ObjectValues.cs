@@ -63,6 +63,62 @@ public sealed class ObjectValue : IEquatable<ObjectValue>
     }
 
     /// <summary>
+    /// 基準の値から other で変えたプロパティ・引数を、この値にも加えた値を作る（2つのプロパティを同時に変えた入力にする）
+    /// </summary>
+    /// <param name="baseValue">基準の値</param>
+    /// <param name="other">別のプロパティ・引数を変えた値</param>
+    /// <returns>組み合わせた値（クラスが違う、同じプロパティを変えている、変えたものがない場合はnull）</returns>
+    public ObjectValue? Combine(ObjectValue baseValue, ObjectValue other)
+    {
+        if (!IsSameShape(baseValue) || !IsSameShape(other)) return null;
+
+        var properties = Properties.ToList();
+        var arguments = Arguments.ToList();
+        var propertyChanges = CopyChanges(properties, baseValue.Properties, other.Properties, p => p.Value);
+        var argumentChanges = CopyChanges(arguments, baseValue.Arguments, other.Arguments, a => a);
+        if (propertyChanges < 0 || argumentChanges < 0 || propertyChanges + argumentChanges == 0) return null;
+
+        return new ObjectValue(Type, Constructor, arguments, properties);
+    }
+
+    /// <summary>
+    /// 同じクラス・同じコンストラクタで、引数とプロパティの数が同じかを判定する
+    /// </summary>
+    /// <param name="other">比べる値</param>
+    /// <returns>同じ形ならtrue</returns>
+    private bool IsSameShape(ObjectValue other)
+    {
+        return SymbolEqualityComparer.Default.Equals(Type, other.Type)
+            && SymbolEqualityComparer.Default.Equals(Constructor, other.Constructor)
+            && Arguments.Count == other.Arguments.Count
+            && Properties.Count == other.Properties.Count;
+    }
+
+    /// <summary>
+    /// 基準から変わっている other の要素を、target に写す
+    /// </summary>
+    /// <typeparam name="T">要素の型</typeparam>
+    /// <param name="target">写す先（この値の要素）</param>
+    /// <param name="baseItems">基準の要素</param>
+    /// <param name="otherItems">別の値の要素</param>
+    /// <param name="valueOf">要素から値を取り出す処理</param>
+    /// <returns>写した数（target でも同じ位置を変えていれば -1）</returns>
+    private static int CopyChanges<T>(List<T> target, IReadOnlyList<T> baseItems, IReadOnlyList<T> otherItems, Func<T, object?> valueOf)
+    {
+        var count = 0;
+        for (var i = 0; i < target.Count; i++)
+        {
+            if (Equals(valueOf(otherItems[i]), valueOf(baseItems[i]))) continue;
+            if (!Equals(valueOf(target[i]), valueOf(baseItems[i]))) return -1;
+
+            target[i] = otherItems[i];
+            count++;
+        }
+
+        return count;
+    }
+
+    /// <summary>
     /// 基準の値から変えたプロパティの名前と値を返す（テスト名に使う）
     /// </summary>
     /// <param name="baseValue">基準の値</param>
