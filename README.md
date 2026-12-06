@@ -4,14 +4,14 @@ Generates xUnit tests from C# code deterministically with Roslyn — no LLM, no 
 
 Install the `XUnit_IngeniousGenerator` package in the project under test. Both rules are **enabled by default**, since installing this package is the opt-in. To turn a rule off, set its severity to `none` in `.editorconfig`; while it is off, nothing is analyzed.
 
-```
+```ini
 dotnet_diagnostic.TEST001.severity = none
 dotnet_diagnostic.TEST002.severity = none
 ```
 
 Every member with logic in a class ends up in the test project either as tests or as a **skipped test that lists it as not tested**, with the reason (`[Fact(Skip = "Not tested: ...")] public void Load_NotTested() { }`). Warning messages, reasons, comments in the generated tests and Quick Fix titles are written in Japanese when the IDE or the OS uses Japanese, and in English otherwise. To fix the language, set `<IngeniousLanguage>ja</IngeniousLanguage>` (or `en`) in a `PropertyGroup` of the project under test. After a test run, Test Explorer (and `dotnet test`) shows the members that are not tested next to the passed and failed tests.
 
-- **TEST001** is reported when the Quick Fix can add something to the test project. If the class has no test file (`XxxTests.cs`), it is reported on the class name, and the Quick Fix creates the test file with the generated tests and the skipped tests (creating the test project if needed and adding it to the solution). If the test file exists, it is reported on each member whose tests can be generated but are missing, and the Quick Fix adds the tests for that member only (replacing its skipped test, if any). "Fix all occurrences" in a document, project or solution works too; create the test project with a single Quick Fix first.
+- **TEST001** is reported when the Quick Fix can add something to the test project. If the class has no test file (`XxxTests.cs`), it is reported on the class name, and the Quick Fix creates the test file with the generated tests and the skipped tests (creating the test project if needed and adding it to the solution). If the test file exists, it is reported on each member whose tests can be generated but are missing, and the Quick Fix adds the tests for that member only (replacing its skipped test, if any). "Fix all occurrences" in a document, project or solution works too. If there is no test project yet, it creates the test project once and writes the test files for all the reported classes.
 - **TEST002** is reported on members whose tests cannot be generated and that are not yet in the list, with the reason. The Quick Fix adds the skipped test (`MemberName_NotTested`) to the list, or inserts `// Ignore TEST002`.
 - Members that are not generated automatically but still listed as not tested: members of non-public classes (classes without an access modifier are `internal`; make the class `public` to generate tests), non-public members, property getters with logic, operators, indexers, static constructors and members of nested classes. Private methods are verified through the tests of the public methods that call them.
 - Records and structs are not analyzed. Existing test methods are never changed, except that a skipped test is replaced when real tests are added for the member.
@@ -54,7 +54,7 @@ C#のコードから、xUnitのテストコードをRoslynだけで決定的に�
 
 クラスの中の処理を持つ関数は、すべてテストプロジェクトに「テスト」か「**テストしていない一覧（スキップのテスト）**」のどちらかとして、理由つきで載ります（`[Fact(Skip = "未テスト: ...")] public void Load_NotTested() { }`）。警告のメッセージ・理由・生成したテストのコメント・クイックフィックスのタイトルは、IDE や OS の表示言語が日本語なら日本語、それ以外なら英語で書かれます。言語を決めたい場合は、テスト対象のプロジェクトの csproj の `PropertyGroup` に `<IngeniousLanguage>ja</IngeniousLanguage>`（英語なら `en`）を書いてください。テストを実行すると、テストエクスプローラー（と `dotnet test`）に、合格・失敗と並んでテストしていない関数が表示されます。
 
-- **TEST001** は、クイックフィックスでテストプロジェクトに追加できるものがあるときに報告します。テストファイル（`XxxTests.cs`）がなければクラス名に報告し、クイックフィックスで、生成したテストとスキップのテストをまとめたテストファイルを作ります（テストプロジェクトがなければ作成し、ソリューションにも追加します）。テストファイルがあれば、テストを生成できるのにまだない関数に報告し、クイックフィックスでその関数のテストだけを追加します（スキップのテストがあれば置き換えます）。ドキュメント・プロジェクト・ソリューション全体の Fix も使えます（テストプロジェクトは、先に1つ個別の Fix で作ってください）。
+- **TEST001** は、クイックフィックスでテストプロジェクトに追加できるものがあるときに報告します。テストファイル（`XxxTests.cs`）がなければクラス名に報告し、クイックフィックスで、生成したテストとスキップのテストをまとめたテストファイルを作ります（テストプロジェクトがなければ作成し、ソリューションにも追加します）。テストファイルがあれば、テストを生成できるのにまだない関数に報告し、クイックフィックスでその関数のテストだけを追加します（スキップのテストがあれば置き換えます）。ドキュメント・プロジェクト・ソリューション全体の Fix も使えます。テストプロジェクトがなければ、テストプロジェクトを1回だけ作り、警告が出ているクラスのテストファイルをまとめて書き出します。
 - **TEST002** は、テストを生成できず、まだ一覧に載っていない関数に、理由とともに報告します。クイックフィックスで一覧にスキップのテスト（`関数名_NotTested`）を追加するか、`// Ignore TEST002` を挿入します。
 - 自動生成はしないが、テストしていない一覧には載るもの：public でないクラスの関数（アクセス修飾子のないクラスは internal です。テストを生成するには public にしてください）、public でない関数、処理のあるプロパティの get、演算子、インデクサー、静的コンストラクタ、入れ子のクラスの関数。private の関数は、それを呼ぶ public の関数のテストで確かめます。
 - record と構造体は解析の対象外です。既存のテストメソッドは変更しません（本物のテストを追加した関数のスキップのテストだけは置き換えます）。

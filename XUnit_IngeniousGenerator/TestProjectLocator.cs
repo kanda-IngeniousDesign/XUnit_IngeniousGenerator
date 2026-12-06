@@ -14,15 +14,36 @@ internal static class TestProjectLocator
     /// <param name="targetType">テスト対象のクラス</param>
     /// <param name="compilation">コンパイル</param>
     /// <param name="onlyMember">この関数・プロパティのテストだけを生成する（null ならクラス全体）</param>
+    /// <param name="equivalenceKey">全体の Fix のための等価キー</param>
     /// <returns>アクション（作れない場合はnull）</returns>
     public static CodeAction? TryCreateAction(
-        Document document, INamedTypeSymbol targetType, Compilation compilation, ISymbol? onlyMember = null)
+        Document document, INamedTypeSymbol targetType, Compilation compilation, ISymbol? onlyMember = null, string? equivalenceKey = null)
     {
-        var directory = GetTestProjectDirectory(document.Project);
-        if (directory is null || !TestProjectScaffolder.CanCreate(directory)) return null;
+        var directory = GetCreatableDirectory(document.Project);
+        if (directory is null) return null;
 
-        var useFileEdits = IsLanguageServer(document.Project.Solution.Workspace);
-        return new CreateTestProjectCodeAction(document, targetType, compilation, directory, useFileEdits, onlyMember);
+        return new CreateTestProjectCodeAction(document, targetType, compilation, directory, UsesFileEdits(document.Project.Solution), onlyMember, equivalenceKey);
+    }
+
+    /// <summary>
+    /// テストプロジェクトを作れるフォルダを返す（求められない・既に csproj がある場合は null）
+    /// </summary>
+    /// <param name="project">プロダクトのプロジェクト</param>
+    /// <returns>テストプロジェクトのフォルダ（作れなければnull）</returns>
+    public static string? GetCreatableDirectory(Project project)
+    {
+        var directory = GetTestProjectDirectory(project);
+        return directory is not null && TestProjectScaffolder.CanCreate(directory) ? directory : null;
+    }
+
+    /// <summary>
+    /// テストプロジェクトを追加ファイルとして作らせる環境（VS Code など）かを判定する
+    /// </summary>
+    /// <param name="solution">ソリューション</param>
+    /// <returns>追加ファイルとして作らせるならtrue</returns>
+    public static bool UsesFileEdits(Solution solution)
+    {
+        return IsLanguageServer(solution.Workspace);
     }
 
     /// <summary>
