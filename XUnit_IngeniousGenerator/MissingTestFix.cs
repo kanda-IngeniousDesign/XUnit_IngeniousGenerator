@@ -101,7 +101,8 @@ public class MissingTestFix : CodeFixProvider
         var testProjects = TestProjectFinder.Find(document.Project.Solution, document.Project);
         if (testProjects.Count == 0)
         {
-            var createAction = TestProjectLocator.TryCreateAction(document, targetType, semanticModel.Compilation, onlyMember);
+            var createAction = TestProjectLocator.TryCreateAction(
+                document, targetType, semanticModel.Compilation, onlyMember, CreateTestProjectCodeAction.KeyPrefix + diagnostic.Id);
             if (createAction is not null) context.RegisterCodeFix(createAction, diagnostic);
             return;
         }

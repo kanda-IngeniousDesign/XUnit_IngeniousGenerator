@@ -83,6 +83,34 @@ public static class TestDocumentWriter
     }
 
     /// <summary>
+    /// これから作るテストプロジェクト向けに、複数のクラス・関数のテストファイルをまとめて作る。
+    /// 同じクラス（同じ置き場所）のものは1つのファイルにマージする（全体の Fix でテストプロジェクトを作るときに使う）
+    /// </summary>
+    /// <param name="targets">対象（ドキュメント・クラス・コンパイル・対象の関数（null ならクラス全体））</param>
+    /// <param name="testProjectName">テストプロジェクト名（既定の名前空間にもなる）</param>
+    /// <returns>テストプロジェクト内の相対パスと、テストファイルの内容（置き場所ごとに1つ）</returns>
+    public static IReadOnlyList<(string RelativePath, string Code)> GenerateFilesForNewProject(
+        IEnumerable<(Document Document, INamedTypeSymbol TargetType, Compilation Compilation, ISymbol? OnlyMember)> targets, string testProjectName)
+    {
+        var files = new List<(string RelativePath, string Code)>();
+        foreach (var target in targets)
+        {
+            var (relativePath, code) = GenerateForNewProject(target.Document, target.TargetType, target.Compilation, testProjectName, target.OnlyMember);
+            var index = files.FindIndex(f => f.RelativePath == relativePath);
+            if (index < 0)
+            {
+                files.Add((relativePath, code));
+                continue;
+            }
+
+            var merged = LargeStack.Run(() => TestFileMerger.Merge(files[index].Code, code));
+            if (merged is not null) files[index] = (relativePath, merged);
+        }
+
+        return files;
+    }
+
+    /// <summary>
     /// テストプロジェクトから、対象クラスのテストファイル（同じフォルダ構成の XxxTests.cs）を探す
     /// </summary>
     /// <param name="testProject">テストプロジェクト</param>

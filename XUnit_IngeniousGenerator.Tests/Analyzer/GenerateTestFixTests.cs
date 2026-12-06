@@ -98,6 +98,7 @@ public class GenerateTestFixTests
         Assert.Equal(
             ["Fix : テストプロジェクト（Product.Tests）を作成してテストコードを生成する", "Ignore : テストコードの存在チェックを無視する"],
             actions.Select(a => a.Title));
+        Assert.Equal("CreateTestProject:TEST001", actions[0].EquivalenceKey);
         var operation = Assert.Single(await actions[0].GetOperationsAsync(CancellationToken.None));
         Assert.IsNotType<ApplyChangesOperation>(operation);
         Assert.Empty(await actions[0].GetPreviewOperationsAsync(CancellationToken.None));
@@ -287,6 +288,72 @@ public class GenerateTestFixTests
 
         var newSolution = await ApplyAsync(action!);
         Assert.Equal(["CalculatorTests.cs", "CounterTests.cs"], newSolution.GetProject(tests.Id)!.Documents.Select(d => d.Name).Order());
+    }
+
+    /// <summary>
+    /// テストプロジェクトがなくても、ソリューション全体の Fix で、テストプロジェクトを1回だけ作り、
+    /// 警告が出ているクラスごとのテストファイルをまとめて書き出すことを確認する（同じクラスの関数の警告は1つのファイルにマージする）。
+    /// Visual Studio と同じく、独自の操作でディスクに書き出す
+    /// </summary>
+    [Fact]
+    public async Task FixAll_NoTestProject_CreatesTestProjectWithTestFileForEachClass()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ingenious-xunit-fixall", Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var workspace = new AdhocWorkspace();
+            var product = workspace.AddProject(ProjectInfo.Create(
+                ProjectId.CreateNewId(), VersionStamp.Create(), "Product", "Product", LanguageNames.CSharp,
+                filePath: Path.Combine(root, "Product", "Product.csproj"), metadataReferences: [CorLib]).WithDefaultNamespace("Product"));
+            const string counterSource = """
+                namespace Product.Domain;
+                public class Counter
+                {
+                    public int Next(int value) => value + 1;
+                }
+                """;
+            foreach (var (name, source) in new[] { ("Calculator.cs", CalculatorSource), ("Counter.cs", counterSource) })
+            {
+                workspace.AddDocument(DocumentInfo.Create(
+                    DocumentId.CreateNewId(product.Id), name, ["Domain"],
+                    loader: TextLoader.From(TextAndVersion.Create(SourceText.From(source), VersionStamp.Create())),
+                    filePath: Path.Combine(root, "Product", "Domain", name)));
+            }
+
+            // Counter はクラス名、Calculator は関数名（Divide と Twice）の警告
+            var diagnostics = new List<Diagnostic>();
+            foreach (var document in workspace.CurrentSolution.GetProject(product.Id)!.Documents)
+            {
+                var tokens = (await document.GetSyntaxRootAsync())!.DescendantTokens().ToList();
+                diagnostics.AddRange(document.Name == "Counter.cs"
+                    ? [Diagnostic.Create(MissingTest.ClassRule, tokens.First(t => t.ValueText == "Counter").GetLocation(), "x")]
+                    : new[] { "Divide", "Twice" }.Select(n => Diagnostic.Create(MissingTest.MemberRule, tokens.First(t => t.ValueText == n).GetLocation(), n, "x")));
+            }
+
+            var first = workspace.CurrentSolution.GetProject(product.Id)!.Documents.First();
+            var context = new FixAllContext(
+                first, new MissingTestFix(), FixAllScope.Solution, "CreateTestProject:TEST001", [MissingTest.DiagnosticId],
+                new FixedDiagnosticProvider(diagnostics), CancellationToken.None);
+            var action = await new MissingTestFix().GetFixAllProvider().GetFixAsync(context);
+
+            Assert.Equal("Fix : テストプロジェクト（Product.Tests）を作成してテストコードを生成する", action!.Title);
+            var operation = Assert.Single(await action.GetOperationsAsync(CancellationToken.None));
+            operation.Apply(workspace, CancellationToken.None);
+
+            var testProjectDirectory = Path.Combine(root, "Product.Tests");
+            Assert.True(File.Exists(Path.Combine(testProjectDirectory, "Product.Tests.csproj")));
+            Assert.Equal(
+                ["CalculatorTests.cs", "CounterTests.cs"],
+                Directory.GetFiles(Path.Combine(testProjectDirectory, "Domain")).Select(Path.GetFileName).Order());
+            var calculatorTests = File.ReadAllText(Path.Combine(testProjectDirectory, "Domain", "CalculatorTests.cs"));
+            Assert.Contains("Divide_DivisorIsZero_ThrowsArgumentOutOfRangeException", calculatorTests);
+            Assert.Contains("Twice_BoundaryValues_ReturnsExpected", calculatorTests);
+            Assert.Contains("Next_BoundaryValues_ReturnsExpected", File.ReadAllText(Path.Combine(testProjectDirectory, "Domain", "CounterTests.cs")));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
     }
 
     /// <summary>

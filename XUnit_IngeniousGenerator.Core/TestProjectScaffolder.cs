@@ -29,6 +29,20 @@ public static class TestProjectScaffolder
     public static ScaffoldResult Create(
         string testProjectDirectory, string productProjectPath, string? solutionPath, string testFileRelativePath, string testCode)
     {
+        return Create(testProjectDirectory, productProjectPath, solutionPath, [(testFileRelativePath, testCode)]);
+    }
+
+    /// <summary>
+    /// テストプロジェクトを作成し、テストファイル（複数）を書き出し、ソリューションに追加する
+    /// </summary>
+    /// <param name="testProjectDirectory">テストプロジェクトのフォルダ</param>
+    /// <param name="productProjectPath">テスト対象のプロジェクト（csproj）のパス</param>
+    /// <param name="solutionPath">追加先のソリューション（.sln / .slnx）のパス（見つからなければnull）</param>
+    /// <param name="testFiles">テストファイルのテストプロジェクト内の相対パスと内容</param>
+    /// <returns>作成結果</returns>
+    public static ScaffoldResult Create(
+        string testProjectDirectory, string productProjectPath, string? solutionPath, IReadOnlyList<(string RelativePath, string Code)> testFiles)
+    {
         var projectName = Path.GetFileName(testProjectDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         var projectPath = Path.Combine(testProjectDirectory, projectName + ".csproj");
         if (File.Exists(projectPath)) return ScaffoldResult.Failed(Messages.Get("ScaffoldProjectExists", projectPath));
@@ -36,9 +50,12 @@ public static class TestProjectScaffolder
         Directory.CreateDirectory(testProjectDirectory);
         File.WriteAllText(projectPath, BuildProjectFile(testProjectDirectory, productProjectPath));
 
-        var testFilePath = Path.Combine(testProjectDirectory, testFileRelativePath);
-        Directory.CreateDirectory(Path.GetDirectoryName(testFilePath)!);
-        File.WriteAllText(testFilePath, testCode);
+        foreach (var (relativePath, code) in testFiles)
+        {
+            var testFilePath = Path.Combine(testProjectDirectory, relativePath);
+            Directory.CreateDirectory(Path.GetDirectoryName(testFilePath)!);
+            File.WriteAllText(testFilePath, code);
+        }
 
         if (solutionPath is null) return ScaffoldResult.Succeeded(projectPath, Messages.Get("ScaffoldNoSolution"));
         var addError = AddToSolution(solutionPath, projectPath);
