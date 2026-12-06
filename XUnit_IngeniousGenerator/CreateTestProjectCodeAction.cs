@@ -70,6 +70,22 @@ public sealed class CreateTestProjectCodeAction : CodeAction
     }
 
     /// <summary>
+    /// 変更後のソリューションを返す。VS の全体の Fix は、操作とは別にこれを求める（実装しないと NotSupportedException になり、
+    /// VS が GenerateTestsFixAllProvider を無効にした）。VS では、作成は独自の操作でディスクに書き出すため、ソリューションは元のまま返す
+    /// （追加ファイルにしたソリューションを返して適用されると、プロダクトの csproj に項目が書き足されるため）
+    /// </summary>
+    /// <param name="cancellationToken">キャンセル</param>
+    /// <returns>変更後のソリューション</returns>
+    protected override Task<Solution?> GetChangedSolutionAsync(CancellationToken cancellationToken)
+    {
+        var solution = _plans[0].ProductProject.Solution;
+        if (!_useFileEdits) return Task.FromResult<Solution?>(solution);
+
+        var changed = BuildOperations(addToSolution: false, cancellationToken).OfType<ApplyChangesOperation>().FirstOrDefault()?.ChangedSolution;
+        return Task.FromResult<Solution?>(changed ?? solution);
+    }
+
+    /// <summary>
     /// 変更のプレビューを作る（Visual Studio の独自の操作はディスクへ書き込むため、プレビューでは何も表示しない。
     /// VS Code でも、プレビューではソリューションへの追加を始めない）
     /// </summary>
