@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Reflection;
 using XUnit_IngeniousGenerator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CodeActions;
@@ -337,6 +338,12 @@ public class GenerateTestFixTests
             var action = await new MissingTestFix().GetFixAllProvider().GetFixAsync(context);
 
             Assert.Equal("Fix : テストプロジェクト（Product.Tests）を作成してテストコードを生成する", action!.Title);
+
+            // VS の全体の Fix は、操作とは別に変更後のソリューションも求める（内部のメソッド）。例外にならず、ソリューションは元のままであること
+            var getChangedSolution = typeof(CodeAction).GetMethod("GetChangedSolutionInternalAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            var changedSolution = await (Task<Solution?>)getChangedSolution.Invoke(action, [workspace.CurrentSolution, null, false, CancellationToken.None])!;
+            Assert.Empty(changedSolution!.GetChanges(workspace.CurrentSolution).GetProjectChanges());
+
             var operation = Assert.Single(await action.GetOperationsAsync(CancellationToken.None));
             operation.Apply(workspace, CancellationToken.None);
 
