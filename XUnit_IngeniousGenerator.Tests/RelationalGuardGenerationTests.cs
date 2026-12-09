@@ -100,4 +100,33 @@ public class RelationalGuardGenerationTests
 
         Assert.Equal(["Product(int, int): 条件 'a * b == 7919' を解析できず、例外になる入力も見つからないため、このガードは対象外です"], result.ManualItems);
     }
+
+    /// <summary>
+    /// 複数行にわたる条件式を理由に埋め込むとき、改行と字下げを空白1つにまとめて1行にすることを確かめる
+    /// （以前は Skip の理由に「\n」と字下げが入り、コメントでは途中で切れて次の行がコードになるおそれがあった）
+    /// </summary>
+    [Fact]
+    public async Task Generate_MultiLineGuardCondition_ReasonIsSingleLine()
+    {
+        const string source = """
+            using System;
+            namespace Sample;
+            public class Shop
+            {
+                public int Guarded(int quantity, int price)
+                {
+                    if (quantity < 0 &&
+                        price.ToString().Length > 3)
+                        throw new ArgumentException("x");
+                    return quantity;
+                }
+            }
+            """;
+
+        var result = TargetCompiler.Generate(source, "Sample.Shop");
+
+        Assert.Contains("条件 'quantity < 0 && price.ToString().Length > 3' を解析できず", result.Code);
+        Assert.DoesNotContain("\\n", result.Code);
+        await TargetCompiler.RunGeneratedTestsAsync(source, result.Code);
+    }
 }

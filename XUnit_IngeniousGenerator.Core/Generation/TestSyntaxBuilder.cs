@@ -64,7 +64,7 @@ internal sealed class TestSyntaxBuilder
     /// <returns>テストメソッドの宣言</returns>
     public MethodDeclarationSyntax BuildNotTestedTest(NotTestedTestCase test)
     {
-        var reason = Messages.Get("NotTestedPrefix") + string.Join(" / ", test.Reasons);
+        var reason = Messages.OneLine(Messages.Get("NotTestedPrefix") + string.Join(" / ", test.Reasons));
         var skip = AttributeArgument(LiteralExpression(SyntaxKind.StringLiteralExpression, Literal(reason)))
             .WithNameEquals(NameEquals(IdentifierName("Skip")));
         return MethodDeclaration(PredefinedType(Token(SyntaxKind.VoidKeyword)), test.TestName)
@@ -229,7 +229,7 @@ internal sealed class TestSyntaxBuilder
     /// <returns>コメントを付けたもの</returns>
     private static IEnumerable<MemberDeclarationSyntax> WithUncoveredComment(IEnumerable<MemberDeclarationSyntax> members, IReadOnlyList<string> uncovered)
     {
-        var lines = uncovered.Select(u => "//   - " + u).Prepend("// " + Messages.Get("CoverageNoteHeader"));
+        var lines = uncovered.Select(u => "//   - " + Messages.OneLine(u)).Prepend("// " + Messages.Get("CoverageNoteHeader"));
         var comment = lines.SelectMany(l => new[] { Comment(l), CarriageReturnLineFeed }).ToList();
         return members.Select(m => m is MethodDeclarationSyntax ? m.WithLeadingTrivia(comment) : m);
     }
@@ -287,7 +287,7 @@ internal sealed class TestSyntaxBuilder
                 InputColumnsOnly(inputs.DataParameters, inputs.Rows.Select(r => (IReadOnlyList<object?>)r)));
 
         // なぜ期待値を書けず記録で確かめるのかを、テストの直前にコメントで残す（レビューと、計算できる範囲を広げる手がかりにする）
-        var comment = Comment("// " + Messages.Get("SnapshotReason", test.Reason));
+        var comment = Comment("// " + Messages.OneLine(Messages.Get("SnapshotReason", test.Reason)));
         return members.Select(m => m is MethodDeclarationSyntax ? m.WithLeadingTrivia(comment, CarriageReturnLineFeed) : m);
     }
 
