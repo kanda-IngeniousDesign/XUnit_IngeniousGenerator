@@ -9,8 +9,8 @@ namespace XUnit_IngeniousGenerator.Core;
 /// </summary>
 public static class Messages
 {
-    // 改行と、その前後の空白（次の行の字下げ）
-    private static readonly Regex LineBreak = new(@"[ \t]*(?:\r\n|\r|\n)\s*");
+    // 改行と、その前後の空白（次の行の字下げ）。直前の文字と、次の行の最初の文字も見る
+    private static readonly Regex LineBreak = new(@"(?<before>.?)[ \t]*(?:\r\n|\r|\n)\s*(?=(?<after>.?))");
 
     /// <summary>
     /// 文言を取り出し、引数を埋め込む
@@ -32,12 +32,31 @@ public static class Messages
     }
 
     /// <summary>
-    /// 改行と、その前後の空白（次の行の字下げ）を、空白1つにまとめて1行にする
+    /// 改行と、その前後の空白（次の行の字下げ）を、空白1つにまとめて1行にする。
+    /// 改行したメソッドチェーン（次の行が「.Trim()」）や括弧の内側は、空白を入れずにつなぐ（name.Trim().Normalize）
     /// </summary>
     /// <param name="text">文字列</param>
     /// <returns>1行にした文字列</returns>
     public static string OneLine(string text)
     {
-        return LineBreak.Replace(text, " ");
+        return LineBreak.Replace(text, m =>
+        {
+            var before = m.Groups["before"].Value;
+            var after = m.Groups["after"].Value;
+            var joinTight = before is "(" or "[" || after is "." or ")" or "]" or "," or ";" || (after == "?" && NextIsMemberAccess(text, m));
+            return before + (joinTight ? string.Empty : " ");
+        });
+    }
+
+    /// <summary>
+    /// 改行の次が「?.」（null 条件のメンバーアクセス）かを判定する
+    /// </summary>
+    /// <param name="text">文字列</param>
+    /// <param name="match">改行の一致</param>
+    /// <returns>「?.」ならtrue</returns>
+    private static bool NextIsMemberAccess(string text, Match match)
+    {
+        var next = match.Index + match.Length;
+        return next + 1 < text.Length && text[next + 1] == '.';
     }
 }
